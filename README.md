@@ -1,18 +1,18 @@
-# AION OMEGA — Spiking Neural Evolution & Living 3D Ecosystem
+# AION OMEGA — Digital Worm Neuroscience, Izhikevich Spiking Neurons & 3D Artificial-Life Universe
 
-Digital genesis artificial-life laboratory combining **Izhikevich spiking neural networks**, **Lenia continuous cellular automata** nutrient substrates, **chemotaxis / pheromone / sexual selection dynamics**, and an interactive **Three.js + UnrealBloomPass** 3D telemetry viewer.
+**Live Interactive 3D Simulator:** https://project-aion.vercel.app
 
-## Features
+A computational neuroscience and artificial-life laboratory modeling autonomous multi-segment worm organisms driven by **102-neuron Izhikevich spiking neural networks**, real-time **Φ integrated neural activity**, dopamine/pain/arousal modulation, chemotaxis foraging, sexual selection & parthenogenesis, and an interactive **Three.js** 3D telemetry viewer.
 
-- **Biophysical Spiking Brains (`omega/neurons/izhikevich.py`):** Per-creature neural regions (`chemo`, `hazard`, `proprio`, `inter`, `motor`, `reward`, `pain`, `mate_sig`, `self`) with dopamine modulation, lesioning, and generational inheritance.
-- **Interactive 3D Engine & Telemetry (`omega/server.py`):** Thread-safe simulation server exposing `/api/state`, `/api/action`, real-time population curves, neural firing bars, and hunger/arousal phase-space attractors.
-- **2D Pygame Mode (`omega/main.py`):** Direct keyboard/mouse intervention (drop food, hazards, flood/extinction events, fast-forward simulation).
+## Architecture
 
-## Quickstart
+- **Biophysical Spiking Connectome (`omega/neurons/izhikevich.py` & browser simulation):** 102 Izhikevich quadratic integrate-and-fire neurons across 10 functional regions (`chemo`, `hazard`, `mechano`, `proprio`, `inter`, `motor`, `reward`, `pain`, `mate_sig`, `self`) with fast-spiking inhibitory interneurons, intrinsically bursting reward/pain circuits, and chattering mating circuits.
+- **Soft-Body Worm Kinematics (`omega/organisms/body.py`):** Multi-segment organisms navigating Lenia nutrient fields, food gradients, and hazard zones with innate chemotaxis/aversion reflexes, STDP plasticity, and generational color/connectome inheritance.
+- **Dual-Mode 3D Observatory (`omega/server.py` + `omega/static/index.html`):** Connects seamlessly to the local Python `OmegaServer` when run via CLI, or runs a full real-time Izhikevich spiking worm engine client-side when hosted statically on Vercel.
+
+## Run Locally (Python)
 
 ```bash
 pip install numpy pygame-ce
 PYTHONPATH=src python -m omega --no-browser --port 8080
-# Or interactive Pygame window:
-PYTHONPATH=src python src/omega/main.py
 ```

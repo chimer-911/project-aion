@@ -889,14 +889,297 @@ function spikeEma(key,val){_ema[key]=val;}
 window._ema=_ema; window.spikeEma=spikeEma;
 
 // =========================================================
-// STATE + API
+// STATE + API (With Real Izhikevich Spiking Worm Browser Engine)
 // =========================================================
-let state=null, seenEvts=new Set(), selId=null;
-async function fetchState(){try{state=await(await fetch('/api/state')).json();}catch(e){}}
-async function act(cmd,extra={}){try{await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd,...extra})});}catch(e){}}
+let state=null, seenEvts=new Set(), selId=null, useLocalEngine=false, apiChecked=false;
+
+class IzhikevichBrain {
+  constructor() {
+    this.N = 102;
+    this.v = new Float32Array(102).fill(-65);
+    this.u = new Float32Array(102).fill(-13);
+    this.a = new Float32Array(102).fill(0.02);
+    this.b = new Float32Array(102).fill(0.2);
+    this.c = new Float32Array(102).fill(-65);
+    this.d = new Float32Array(102).fill(8.0);
+    // Region parameter heterogeneity (FS interneurons, IB reward/pain, CH mate_sig)
+    for (let i = 30; i < 42; i++) { this.a[i] = 0.1; this.d[i] = 2.0; }
+    for (let i = 78; i < 86; i++) { this.c[i] = -55; this.d[i] = 4.0; }
+    for (let i = 86; i < 92; i++) { this.c[i] = -50; this.d[i] = 2.0; }
+    this.spikes = new Uint8Array(102);
+    this.rates = { chemo:0.04, hazard:0.01, mechano:0.02, proprio:0.05, inter:0.04, motor:0.06, reward:0.02, pain:0.01, mate_sig:0.02, self:0.03 };
+    this.dopamine = 0.08;
+    this.conns = 1240;
+    this.damageMask = 0.0;
+  }
+  step(foodPull, hazPull, arousal, painLevel) {
+    this.spikes.fill(0);
+    const scale = Math.max(0.25, 1.0 - this.damageMask);
+    const regionMap = [
+      ['chemo', 0, 12, 4.0 + foodPull * 14.0],
+      ['hazard', 12, 18, 1.5 + hazPull * 16.0],
+      ['mechano', 18, 22, 3.0 + Math.random() * 4.0],
+      ['proprio', 22, 30, 5.0 + arousal * 6.0],
+      ['inter', 30, 58, (3.5 + foodPull * 6.0 + arousal * 4.0) * scale],
+      ['motor', 58, 78, (5.5 + foodPull * 9.0 + hazPull * 8.0) * scale],
+      ['reward', 78, 82, 2.0 + Math.max(0, this.dopamine) * 14.0],
+      ['pain', 82, 86, 1.0 + painLevel * 16.0 + Math.max(0, -this.dopamine) * 12.0],
+      ['mate_sig', 86, 92, 2.0 + arousal * 13.0],
+      ['self', 92, 102, (4.0 + (foodPull + arousal) * 4.5) * scale]
+    ];
+    for (const [name, s, e, meanI] of regionMap) {
+      let sc = 0;
+      for (let i = s; i < e; i++) {
+        const I = meanI + (Math.random() - 0.5) * 6.0;
+        let vi = this.v[i], ui = this.u[i];
+        vi += 0.5 * (0.04 * vi * vi + 5.0 * vi + 140.0 - ui + I);
+        vi += 0.5 * (0.04 * vi * vi + 5.0 * vi + 140.0 - ui + I);
+        ui += this.a[i] * (this.b[i] * vi - ui);
+        if (vi >= 30.0) {
+          vi = this.c[i];
+          ui += this.d[i];
+          this.spikes[i] = 1;
+          sc++;
+        }
+        this.v[i] = vi;
+        this.u[i] = ui;
+      }
+      const inst = sc / Math.max(1, e - s);
+      this.rates[name] = this.rates[name] * 0.85 + inst * 0.15;
+    }
+    this.dopamine *= 0.985;
+  }
+}
+
+class LocalAionWorld {
+  constructor() {
+    this.tick = 0;
+    this.paused = false;
+    this.speed = 1;
+    this.nextId = 1;
+    this.birthsMutual = 0;
+    this.birthsCoerced = 0;
+    this.birthsPartheno = 0;
+    this.deaths = 0;
+    this.totalBirths = 0;
+    this.foods = [];
+    this.hazards = [];
+    this.events = [];
+    this.creatures = [];
+    this.selectedIdx = 0;
+
+    for (let i = 0; i < 48; i++) this.placeFood(4 + Math.random() * (WX - 8), 4 + Math.random() * (WZ - 8), Math.random() < 0.25);
+    for (let i = 0; i < 4; i++) this.placeHazard(10 + Math.random() * (WX - 20), 10 + Math.random() * (WZ - 20));
+    for (let i = 0; i < 20; i++) this.spawnCreature(8 + Math.random() * (WX - 16), 8 + Math.random() * (WZ - 16), 0);
+  }
+  placeFood(x, z, rich = false) { this.foods.push([x, z, rich ? 50 : 30]); }
+  placeHazard(x, z) { this.hazards.push([x, z]); }
+  floodFood(n = 18) { for (let i = 0; i < n; i++) this.placeFood(3 + Math.random() * (WX - 6), 3 + Math.random() * (WZ - 6), Math.random() < 0.35); }
+  spawnCreature(x, z, gen = 0, parentCol = null) {
+    const id = this.nextId++;
+    const col = parentCol ? parentCol.map(c => Math.max(40, Math.min(255, Math.round(c + (Math.random() - 0.5) * 28)))) : [Math.round(80 + Math.random() * 170), Math.round(90 + Math.random() * 160), Math.round(100 + Math.random() * 150)];
+    const angle = Math.random() * Math.PI * 2;
+    const segs = [];
+    for (let s = 0; s < 6; s++) segs.push([x - Math.cos(angle) * s * 0.55, z - Math.sin(angle) * s * 0.55]);
+    this.creatures.push({
+      id, segs, angle, energy: 145 + Math.random() * 45, arousal: 0.2 + Math.random() * 0.4,
+      age: 0, color: col, gestating: false, gestTimer: 0, food_eaten: 0, spd: 0.2,
+      st: 'ROAM', brain: new IzhikevichBrain(), mated: 0, coerced: 0, offspring: 0, dmg: 0, gen, recentPain: 0
+    });
+  }
+  step() {
+    this.tick++;
+    while (this.foods.length < 24) this.placeFood(3 + Math.random() * (WX - 6), 3 + Math.random() * (WZ - 6), Math.random() < 0.2);
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      this.events[i][3]++;
+      if (this.events[i][3] > 28) this.events.splice(i, 1);
+    }
+    const newborn = [];
+    for (const o of this.creatures) {
+      o.age++;
+      o.recentPain *= 0.92;
+      const hx = o.segs[0][0], hz = o.segs[0][1];
+      let bestF = null, bestFd = 9999;
+      for (const f of this.foods) {
+        const d = Math.hypot(f[0] - hx, f[1] - hz);
+        if (d < bestFd) { bestFd = d; bestF = f; }
+      }
+      let bestH = null, bestHd = 9999;
+      for (const h of this.hazards) {
+        const d = Math.hypot(h[0] - hx, h[1] - hz);
+        if (d < bestHd) { bestHd = d; bestH = h; }
+      }
+      const foodPull = bestF && bestFd < 18 ? (1 - bestFd / 18) : 0;
+      const hazPull = bestH && bestHd < 8 ? (1 - bestHd / 8) : 0;
+      if (bestH && bestHd < 2.2) {
+        o.energy -= 0.7; o.dmg++; o.recentPain = 1.0; o.brain.dopamine -= 0.15;
+        if (Math.random() < 0.12) this.events.push(['damage', hx, hz, 14]);
+      }
+      let targetAng = o.angle + (Math.random() - 0.5) * 0.25;
+      if (hazPull > 0.25) {
+        targetAng = Math.atan2(hz - bestH[1], hx - bestH[0]);
+        o.st = 'FLEE';
+      } else if (o.arousal > 0.65 && o.energy > 125) {
+        let mate = null, md = 12;
+        for (const q of this.creatures) {
+          if (q.id === o.id) continue;
+          const d = Math.hypot(q.segs[0][0] - hx, q.segs[0][1] - hz);
+          if (d < md) { md = d; mate = q; }
+        }
+        if (mate) {
+          targetAng = Math.atan2(mate.segs[0][1] - hz, mate.segs[0][0] - hx);
+          o.st = 'MATE';
+          if (md < 1.6 && !o.gestating) {
+            o.gestating = true; o.gestTimer = 45; o.mated++; mate.mated++;
+            o.brain.dopamine += 0.45;
+            this.events.push(['mate', hx, hz, 14]);
+          }
+        } else o.st = foodPull > 0 ? 'HUNT' : 'ROAM';
+      } else if (bestF && bestFd < 18) {
+        targetAng = Math.atan2(bestF[1] - hz, bestF[0] - hx);
+        o.st = 'HUNT';
+      } else {
+        o.st = o.gestating ? 'GEST' : 'ROAM';
+      }
+      let da = targetAng - o.angle;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      o.angle += Math.max(-0.18, Math.min(0.18, da));
+      const v = (o.st === 'FLEE' ? 0.34 : 0.22) * (1 - o.brain.damageMask * 0.5);
+      o.spd = v;
+      let nx = hx + Math.cos(o.angle) * v, nz = hz + Math.sin(o.angle) * v;
+      if (nx < 2 || nx > WX - 2) { o.angle = Math.PI - o.angle; nx = Math.max(2, Math.min(WX - 2, nx)); }
+      if (nz < 2 || nz > WZ - 2) { o.angle = -o.angle; nz = Math.max(2, Math.min(WZ - 2, nz)); }
+      o.segs[0] = [nx, nz];
+      for (let s = 1; s < o.segs.length; s++) {
+        const px = o.segs[s - 1][0], pz = o.segs[s - 1][1];
+        const dx = o.segs[s][0] - px, dz = o.segs[s][1] - pz;
+        const d = Math.hypot(dx, dz) || 1;
+        o.segs[s] = [px + (dx / d) * 0.55, pz + (dz / d) * 0.55];
+      }
+      if (bestF && bestFd < 1.35) {
+        const idx = this.foods.indexOf(bestF);
+        if (idx >= 0) this.foods.splice(idx, 1);
+        o.energy = Math.min(200, o.energy + bestF[2]);
+        o.food_eaten++;
+        o.brain.dopamine += 0.35;
+        this.events.push(['eat', nx, nz, 14]);
+      }
+      o.energy -= 0.045;
+      o.arousal = Math.max(0.05, Math.min(1, o.arousal + (o.energy > 120 ? 0.002 : -0.003)));
+      o.brain.step(foodPull, hazPull, o.arousal, o.recentPain);
+      if (o.gestating) {
+        o.gestTimer--;
+        if (o.gestTimer <= 0 && this.creatures.length + newborn.length < 34) {
+          o.gestating = false; o.energy -= 45; o.offspring++; this.birthsMutual++; this.totalBirths++;
+          newborn.push([nx, nz, o.gen + 1, o.color]);
+        }
+      } else if (o.energy > 192 && this.creatures.length + newborn.length < 28 && Math.random() < 0.01) {
+        o.energy -= 60; o.offspring++; this.birthsPartheno++; this.totalBirths++;
+        newborn.push([nx, nz, o.gen + 1, o.color]);
+        this.events.push(['partheno', nx, nz, 14]);
+      }
+    }
+    for (let i = this.creatures.length - 1; i >= 0; i--) {
+      if (this.creatures[i].energy <= 0) {
+        const c = this.creatures[i];
+        this.deaths++;
+        this.events.push(['death', c.segs[0][0], c.segs[0][1], 14]);
+        this.creatures.splice(i, 1);
+      }
+    }
+    for (const b of newborn) this.spawnCreature(b[0], b[1], b[2], b[3]);
+    if (this.creatures.length < 8) this.spawnCreature(8 + Math.random() * (WX - 16), 8 + Math.random() * (WZ - 16), 0);
+    if (this.selectedIdx >= this.creatures.length) this.selectedIdx = Math.max(0, this.creatures.length - 1);
+  }
+  getState() {
+    const lt = 0.55 + 0.45 * Math.sin((this.tick / 700) * Math.PI * 2);
+    return {
+      tick: this.tick,
+      light: Number(lt.toFixed(3)),
+      foods: this.foods,
+      hazards: this.hazards,
+      creatures: this.creatures.map((o, i) => {
+        const base = {
+          id: o.id, segs: o.segs, angle: o.angle, energy: Number(o.energy.toFixed(1)),
+          arousal: Number(o.arousal.toFixed(3)), age: o.age, color: o.color,
+          gestating: o.gestating, food_eaten: o.food_eaten, sel: i === this.selectedIdx,
+          spd: Number(o.spd.toFixed(2)), st: o.st
+        };
+        if (i === this.selectedIdx) {
+          base.brain = { rates: { ...o.brain.rates }, dop: Number(o.brain.dopamine.toFixed(4)) };
+          base.mated = o.mated; base.coerced = o.coerced; base.offspring = o.offspring;
+          base.dmg = o.dmg; base.gen = o.gen; base.conns = o.brain.conns;
+        }
+        return base;
+      }),
+      events: this.events,
+      pop: this.creatures.length,
+      bm: this.birthsMutual, bc: this.birthsCoerced, bp: this.birthsPartheno,
+      deaths: this.deaths, tb: this.totalBirths, paused: this.paused, speed: this.speed
+    };
+  }
+  handleAction(a) {
+    const cmd = a.cmd || '';
+    const sel = this.creatures[this.selectedIdx];
+    if (cmd === 'select' && typeof a.x === 'number') {
+      let best = 0, bd = 9999;
+      this.creatures.forEach((o, i) => { const d = Math.hypot(o.segs[0][0] - a.x, o.segs[0][1] - a.z); if (d < bd) { bd = d; best = i; } });
+      this.selectedIdx = best;
+    } else if (cmd === 'food' && typeof a.x === 'number') this.placeFood(a.x, a.z, Boolean(a.rich));
+    else if (cmd === 'hazard' && typeof a.x === 'number') this.placeHazard(a.x, a.z);
+    else if (cmd === 'flood') this.floodFood(20);
+    else if (cmd === 'extinction') {
+      const half = Math.floor(this.creatures.length / 2);
+      for (let i = 0; i < half; i++) { this.creatures[i].energy = 0; }
+    } else if (cmd === 'pause') this.paused = !this.paused;
+    else if (cmd === 'speed_up') this.speed = Math.min(12, this.speed + 1);
+    else if (cmd === 'speed_down') this.speed = Math.max(1, this.speed - 1);
+    else if (cmd === 'dopamine' && sel) sel.brain.dopamine += 0.5;
+    else if (cmd === 'pain' && sel) { sel.brain.dopamine -= 0.3; sel.recentPain = 1.0; }
+    else if (cmd === 'arousal' && sel) sel.arousal = 1.0;
+    else if (cmd === 'lesion' && sel) { sel.brain.damageMask = Math.min(0.85, sel.brain.damageMask + 0.3); sel.brain.conns = Math.round(sel.brain.conns * 0.7); }
+    else if (cmd === 'heal' && sel) { sel.brain.damageMask = Math.max(0, sel.brain.damageMask - 0.15); }
+    else if (cmd === 'kill' && sel) { sel.energy = 0; }
+  }
+}
+
+const localWorld = new LocalAionWorld();
+
+async function fetchState(){
+  if (!useLocalEngine) {
+    try {
+      const r = await fetch('/api/state', { signal: AbortSignal.timeout(900) });
+      if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+        state = await r.json();
+        apiChecked = true;
+        return;
+      }
+      if (!apiChecked) { useLocalEngine = true; apiChecked = true; }
+    } catch (e) {
+      if (!apiChecked) { useLocalEngine = true; apiChecked = true; }
+    }
+  }
+  if (useLocalEngine) {
+    if (!localWorld.paused) {
+      for (let s = 0; s < localWorld.speed; s++) localWorld.step();
+    }
+    state = localWorld.getState();
+  }
+}
+
+async function act(cmd,extra={}){
+  if (useLocalEngine) {
+    localWorld.handleAction({ cmd, ...extra });
+    state = localWorld.getState();
+    return;
+  }
+  try{await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd,...extra})});}catch(e){}
+}
 // actSel fires action on selected creature
 function actSel(cmd){if(selId!=null)act(cmd,{id:selId});else act(cmd);}
 window.act=act;window.actSel=actSel;
+fetchState();
 setInterval(fetchState,50);
 
 // Event log

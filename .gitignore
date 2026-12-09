@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+.vercel/
 __pyphi_cache__/
 results/
 pyphi.log
@@ -8,3 +9,5 @@ pyphi.log
 *.db
 .DS_Store
 Thumbs.db
+
+.vercel
